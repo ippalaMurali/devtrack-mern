@@ -2,6 +2,10 @@
 
 This document records the five structured Code0-assisted development and remediation activities performed on DevTrack (`devtrack-mern`). Only genuine observed findings, code changes, and executed verification results are recorded; personal manual verification and production deployment checks remain marked pending until executed by the repository owner.
 
+## Final assessment verification note
+
+The Code0 task lifecycle controls were unavailable in the final assessment environment. With approval, the alternative workflow used repository source inspection, the existing Vitest suites, Node 24 quality commands, and browser verification. This limitation is recorded rather than claiming an unavailable Code0 task execution.
+
 ---
 
 ## Activity 1 — Codebase Understanding and Architecture Analysis
@@ -219,5 +223,7 @@ The application now authenticates through a short-lived JWT whose `jti` is backe
   - Server & Client ESLint: `0` errors (`3` existing `react-refresh/only-export-components` warnings in `Common.jsx` and `ToastContext.jsx`).
   - Prettier (`format:check`): passed on both `server` and `client`.
   - Client production build (`vite build`): succeeded (`501.86 kB` main entry chunk, `159.48 kB` gzip).
-  - Server tests (`npm test --prefix server`): `4` test files (`foundation.test.js`, `tracking.test.js`, `analytics-data.test.js`, `remediation.test.js`), `29/29` passed (pending final confirmation from running task).
+  - Server tests (`npm test --prefix server`): `4` test files (`foundation.test.js`, `tracking.test.js`, `analytics-data.test.js`, `remediation.test.js`), `29/29` passed under Node 24 (`24.26s`).
+  - Client tests (`npm test --prefix client`): `3` test files (`auth.test.jsx`, `issues.test.jsx`, `kanban.test.jsx`), `12/12` passed under Node 24 (`51.84s`).
+  - Client production build (`npm run build --prefix client`): succeeded under Node 24 (`23.92s`) with the existing 500 kB chunk warning.
 - **Remaining Verification:** Personal manual verification checklist (Phase 8) by the repository owner.
