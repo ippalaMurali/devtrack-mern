@@ -19,6 +19,9 @@ const limiter = (limit, windowMs) =>
 export function createApp(config) {
   const app = express();
   app.disable('x-powered-by');
+  if (config.TRUST_PROXY) {
+    app.set('trust proxy', config.TRUST_PROXY);
+  }
   app.use(
     pinoHttp({
       enabled: config.NODE_ENV !== 'test',
@@ -42,7 +45,20 @@ export function createApp(config) {
       throw new HttpError(403, 'Trusted origin required');
     next();
   });
-  app.use(express.json({ limit: '32kb' }), cookieParser());
+  const standardJson = express.json({ limit: '32kb' });
+  const csvImportJson = express.json({ limit: '768kb' });
+  const csvImportPaths = new Set([
+    '/api/v1/data/import',
+    '/api/v1/data/import/preview',
+  ]);
+  app.use((req, res, next) =>
+    (csvImportPaths.has(req.path) ? csvImportJson : standardJson)(
+      req,
+      res,
+      next,
+    ),
+  );
+  app.use(cookieParser());
   app.get('/api/v1/health', (req, res) =>
     res.json({ success: true, message: 'Available', data: null }),
   );

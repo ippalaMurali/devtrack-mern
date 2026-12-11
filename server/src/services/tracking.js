@@ -59,21 +59,27 @@ export async function projectSummaries(user, paging) {
         .map((c) => [c._id.status, c.n]),
     );
     const total = Object.values(buckets).reduce((a, b) => a + b, 0);
+    const openCount = buckets.open ?? 0;
+    const inProgressCount = buckets.in_progress ?? 0;
+    const resolvedCount = buckets.resolved ?? 0;
+    const closedCount = buckets.closed ?? 0;
     project.issueCounts = {
       total,
-      open: buckets.open ?? 0,
-      resolved: buckets.resolved ?? 0,
-      closed: buckets.closed ?? 0,
+      open: openCount,
+      inProgress: inProgressCount,
+      active: openCount + inProgressCount,
+      resolved: resolvedCount,
+      closed: closedCount,
     };
     project.progress = total
-      ? (100 * ((buckets.resolved ?? 0) + (buckets.closed ?? 0))) / total
+      ? (100 * (resolvedCount + closedCount)) / total
       : 0;
   }
   return result;
 }
 // Every mutation of an existing project or its children takes the same document
 // write lock. Transaction retries recheck membership and archive state.
-async function lockedProject(
+export async function lockedProject(
   user,
   id,
   session,

@@ -70,18 +70,26 @@ export const issueQuery = pageQuery.extend({
     ])
     .default('-createdAt'),
 });
-export const analyticsQuery = z.strictObject({
-  dateFrom: z.iso.date().optional(),
-  dateTo: z.iso.date().optional(),
-  project: id.optional(),
-  priority: priority.optional(),
-  status: status.optional(),
-  assignee: z.union([id, z.literal('me')]).optional(),
-});
+export const analyticsQuery = z
+  .strictObject({
+    dateFrom: z.iso.date().optional(),
+    dateTo: z.iso.date().optional(),
+    project: id.optional(),
+    priority: priority.optional(),
+    status: status.optional(),
+    assignee: z.union([id, z.literal('me')]).optional(),
+  })
+  .refine(
+    (data) => !data.dateFrom || !data.dateTo || data.dateFrom <= data.dateTo,
+    {
+      path: ['dateFrom'],
+      message: 'dateFrom must not be later than dateTo',
+    },
+  );
 
 export const csvImportInput = z.strictObject({
   project: id,
-  csv: z.string().min(1).max(524288),
+  csv: z.string().min(1),
 });
 
 export const exportQuery = z.strictObject({

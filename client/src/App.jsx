@@ -1,4 +1,4 @@
-import { Component } from 'react';
+import { Component, Suspense, lazy } from 'react';
 import {
   Link,
   Navigate,
@@ -9,18 +9,19 @@ import {
 } from 'react-router-dom';
 import { useSession } from './auth/context';
 import { ToastProvider } from './context/ToastContext';
-import Auth from './pages/Auth';
-import Overview from './pages/Overview';
-import Projects from './pages/Projects';
-import ProjectDetail from './pages/ProjectDetail';
-import Issues from './pages/Issues';
-import MyIssues from './pages/MyIssues';
-import Kanban from './pages/Kanban';
-import IssueDetail from './pages/IssueDetail';
-import Analytics from './pages/Analytics';
-import DataCenter from './pages/DataCenter';
-import Settings from './pages/Settings';
 import Shell from './components/Shell';
+
+const Auth = lazy(() => import('./pages/Auth'));
+const Overview = lazy(() => import('./pages/Overview'));
+const Projects = lazy(() => import('./pages/Projects'));
+const ProjectDetail = lazy(() => import('./pages/ProjectDetail'));
+const Issues = lazy(() => import('./pages/Issues'));
+const MyIssues = lazy(() => import('./pages/MyIssues'));
+const Kanban = lazy(() => import('./pages/Kanban'));
+const IssueDetail = lazy(() => import('./pages/IssueDetail'));
+const Analytics = lazy(() => import('./pages/Analytics'));
+const DataCenter = lazy(() => import('./pages/DataCenter'));
+const Settings = lazy(() => import('./pages/Settings'));
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -87,41 +88,49 @@ export default function App() {
   return (
     <ErrorBoundary>
       <ToastProvider>
-        <Routes>
-          <Route path="/login" element={<Auth key="login" />} />
-          <Route
-            path="/register"
-            element={<Auth key="register" registering />}
-          />
-          <Route element={<Protected />}>
-            <Route element={<Shell />}>
-              <Route index element={<Navigate to="/overview" replace />} />
-              <Route path="/overview" element={<Overview />} />
-              <Route path="/projects" element={<Projects />} />
-              <Route path="/projects/:id" element={<ProjectDetail />} />
-              <Route path="/issues" element={<Issues />} />
-              <Route path="/issues/:id" element={<IssueDetail />} />
-              <Route path="/kanban" element={<Kanban />} />
-              <Route path="/my-issues" element={<MyIssues />} />
-              <Route path="/analytics" element={<Analytics />} />
-              <Route path="/data-center" element={<DataCenter />} />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/account" element={<Settings />} />
+        <Suspense
+          fallback={
+            <main className="standalone" role="status">
+              Loading view…
+            </main>
+          }
+        >
+          <Routes>
+            <Route path="/login" element={<Auth key="login" />} />
+            <Route
+              path="/register"
+              element={<Auth key="register" registering />}
+            />
+            <Route element={<Protected />}>
+              <Route element={<Shell />}>
+                <Route index element={<Navigate to="/overview" replace />} />
+                <Route path="/overview" element={<Overview />} />
+                <Route path="/projects" element={<Projects />} />
+                <Route path="/projects/:id" element={<ProjectDetail />} />
+                <Route path="/issues" element={<Issues />} />
+                <Route path="/issues/:id" element={<IssueDetail />} />
+                <Route path="/kanban" element={<Kanban />} />
+                <Route path="/my-issues" element={<MyIssues />} />
+                <Route path="/analytics" element={<Analytics />} />
+                <Route path="/data-center" element={<DataCenter />} />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/account" element={<Settings />} />
+              </Route>
             </Route>
-          </Route>
-          <Route
-            path="*"
-            element={
-              <main className="standalone">
-                <h1>Page not found</h1>
-                <p className="muted">
-                  The requested page does not exist or has been moved.
-                </p>
-                <Link to="/">Return to workspace</Link>
-              </main>
-            }
-          />
-        </Routes>
+            <Route
+              path="*"
+              element={
+                <main className="standalone">
+                  <h1>Page not found</h1>
+                  <p className="muted">
+                    The requested page does not exist or has been moved.
+                  </p>
+                  <Link to="/">Return to workspace</Link>
+                </main>
+              }
+            />
+          </Routes>
+        </Suspense>
       </ToastProvider>
     </ErrorBoundary>
   );

@@ -8,6 +8,7 @@ import {
   requireCsrf,
   publicUser,
   issueSession,
+  revokeSession,
   cookieName,
   cookieOptions,
 } from '../services/session.js';
@@ -62,7 +63,7 @@ export function authRoutes(config, loginLimiter) {
     res.json({
       success: true,
       message: 'Signed in',
-      data: issueSession(res, user, config),
+      data: await issueSession(res, user, config),
     });
   });
   router.use(authenticate(config));
@@ -87,7 +88,8 @@ export function authRoutes(config, loginLimiter) {
       });
     },
   );
-  router.post('/logout', requireCsrf, (req, res) => {
+  router.post('/logout', requireCsrf, async (req, res) => {
+    await revokeSession(req.sessionJti);
     res.clearCookie(cookieName, cookieOptions(config));
     res.json({ success: true, message: 'Signed out', data: null });
   });

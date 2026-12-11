@@ -1,12 +1,14 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
 import { readConfig } from './config/env.js';
+import { ensureTransactionSupport } from './config/db.js';
 import { createApp } from './app.js';
 try {
   const config = readConfig(process.env);
   await mongoose.connect(config.MONGODB_URI, {
     serverSelectionTimeoutMS: 5000,
   });
+  await ensureTransactionSupport();
   await Promise.all(
     mongoose.modelNames().map((name) => mongoose.model(name).init()),
   );

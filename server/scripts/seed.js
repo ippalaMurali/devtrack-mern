@@ -18,19 +18,28 @@ if (process.env.NODE_ENV === 'production') {
 const args = process.argv.slice(2);
 const argSet = new Set(args);
 const reset = argSet.has('--reset');
+const dryRun = argSet.has('--dry-run');
 const compact = argSet.has('--compact');
 const verify = argSet.has('--verify');
 const useDemoDb = argSet.has('--demo');
 const ownerArg = args.find((a) => a.startsWith('--owner-email='));
 const ownerEmail = ownerArg ? ownerArg.split('=')[1] : null;
+const dateArg = args.find((a) => a.startsWith('--date='));
+const referenceDate = dateArg ? new Date(dateArg.split('=')[1]) : new Date();
+
+if (Number.isNaN(referenceDate.getTime())) {
+  console.error('Invalid --date value. Use an ISO date such as 2026-12-10.');
+  process.exit(1);
+}
 
 if (
   reset &&
+  !dryRun &&
   !argSet.has('--confirm') &&
   process.env.SEED_RESET_CONFIRM !== 'yes'
 ) {
   console.error(
-    'Destructive reset requires explicit confirmation: pass --confirm or set SEED_RESET_CONFIRM=yes.',
+    'Destructive reset requires explicit confirmation: pass --confirm or set SEED_RESET_CONFIRM=yes (or pass --dry-run to preview).',
   );
   process.exit(1);
 }
@@ -90,8 +99,16 @@ try {
       });
     }
   } else {
-    const result = await seedDatabase({ reset, compact, ownerEmail });
-    if (result.skipped) {
+    const result = await seedDatabase({
+      reset,
+      dryRun,
+      compact,
+      ownerEmail,
+      referenceDate,
+    });
+    if (result.dryRun) {
+      console.info('Seed reset dry-run:', result);
+    } else if (result.skipped) {
       console.info('Dataset already seeded (idempotent check passed).', {
         updatedProjects: result.updatedProjects,
       });

@@ -482,6 +482,31 @@ export default function Overview() {
                             <span className="muted">
                               {item.action.replaceAll('_', ' ')}
                             </span>
+                            {item.issue ? (
+                              <>
+                                {' · '}
+                                <Link
+                                  to={`/issues/${item.issue._id}`}
+                                  className="mono small"
+                                >
+                                  {item.issue.issueKey}
+                                </Link>{' '}
+                                <span className="small muted">
+                                  {item.issue.title}
+                                </span>
+                              </>
+                            ) : ![
+                                'project_created',
+                                'project_updated',
+                                'project_archived',
+                                'member_added',
+                                'member_removed',
+                              ].includes(item.action) ? (
+                              <span className="small muted">
+                                {' '}
+                                · (deleted issue)
+                              </span>
+                            ) : null}
                           </div>
                           <small className="muted">
                             {formatDate(item.createdAt)}

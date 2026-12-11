@@ -4,15 +4,17 @@ DevTrack includes a deterministic synthetic dataset generator (`server/scripts/s
 
 ## Dataset Scale
 - **24** fictional users (`owner@devtrack.local`, `member@devtrack.local`, and 22 generated engineers)
-- **8** projects (`AUTH`, `PORTAL`, `DEPLOY`, `BILLING`, `NOTIFY`, `SEARCH`, `MOBILE`, `OBS`)
-- **500** issues distributed across the 8 projects
+- **8** projects (`AUTH`, `ECOM`, `PORT`, `CLOUD`, `PAY`, `MOB`, `DATA`, `DEVOPS`)
+- **500** issues distributed across the 8 projects (or compact mode with 2 projects / 16 issues via `--compact`)
 - **1,200** technical comments
 - **3,000** activity records (including `issue_created`, `status_changed`, `priority_changed`, `assignee_changed`, `comment_added`, and reopened transitions)
-- **180 days** of historical engineering activity
+- **180 days** of historical engineering activity relative to the reference date (defaults to current date at runtime; deterministic when `--date=YYYY-MM-DD` and `seedValue` are supplied)
 
 ## Integrity Guarantees
-- **Project Membership:** Every issue's `reporter` and `assignee`, every comment's `author`, and every activity's `actor` belong to that project's `owner` or `members`.
-- **Chronological Consistency:** `issue.createdAt` falls within `[now - 180d, now]`; `resolvedAt >= createdAt` for resolved/closed issues; `updatedAt >= createdAt`; comments and activities fall within `[issue.createdAt, issue.updatedAt]`.
+- **Transaction Readiness:** Seed persistence runs inside a multi-document MongoDB transaction and verifies replica-set or `mongos` support via `ensureTransactionSupport()`.
+- **Existing-User ID Remapping:** Existing accounts matched by normalized email preserve their `_id`, password hash, and profile; all generated project owners, members, issue reporters/assignees, comment authors, and activity actors are remapped to the persisted user IDs before insertion.
+- **Manifest-Scoped Ownership & Safe Recovery:** A `SeedManifest` record tracks `ownedUserIds`, `reusedUserIds`, `ownedProjectIds`, and `expectedCounts`. Repeated runs verify completeness across all collections, recover partial seed states non-destructively, and abort on project-key collisions with unrelated projects.
+- **Safe Reset Scope:** `--reset` deletes only records positively owned by `SeedManifest`, preserving reused pre-existing accounts and unrelated user projects. Legacy databases without a manifest abort safely instead of deleting by email domain.
 - **Production Safety:** `server/scripts/seed.js` refuses to run if `NODE_ENV === 'production'`.
 
 ## Commands
@@ -22,14 +24,19 @@ Run from `devtrack-mern/`:
   ```sh
   npm run seed --prefix server
   ```
-  Checks whether the 8 synthetic project keys already exist and skips insertion if present.
-- **Confirmed Destructive Reset:**
+- **Verify Dataset:**
+  ```sh
+  npm run seed:verify --prefix server
+  ```
+- **Dry-Run Reset (Preview Affected Counts):**
+  ```sh
+  node server/scripts/seed.js --reset --dry-run
+  ```
+- **Confirmed Safe Reset:**
   ```sh
   npm run seed:reset --prefix server -- --confirm
   ```
-  Requires `--confirm` (or `SEED_RESET_CONFIRM=yes`), clears the target development/demo collections, and re-seeds the full dataset.
-- **Isolated Demo Database:**
-  Pass `--demo` (or set `SEED_MONGODB_URI`) to target `devtrack_demo` instead of the default development database:
+- **Isolated Demo Database & Custom Reference Date:**
   ```sh
-  node server/scripts/seed.js --demo --reset --confirm
+  node server/scripts/seed.js --demo --date=2026-12-10 --reset --confirm
   ```

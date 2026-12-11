@@ -21,6 +21,7 @@ const activity = (filter, page) =>
   service.paginate(
     Activity.find(filter)
       .populate('actor', 'name')
+      .populate('issue', 'issueKey title')
       .sort({ createdAt: -1, _id: -1 }),
     page,
   );

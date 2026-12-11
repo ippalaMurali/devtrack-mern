@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Activity, Comment, Issue, Project } from '../models/index.js';
 import { projectScope } from '../middleware/project-access.js';
 import { HttpError } from '../middleware/errors.js';
-import { projectIds } from './tracking.js';
+import { lockedProject, projectIds, transaction } from './tracking.js';
 
 const MAX_CSV_BYTES = 512 * 1024;
 const MAX_IMPORT_ROWS = 250;
@@ -104,17 +104,8 @@ async function authorizeProject(userId, projectId) {
   return project;
 }
 
-export async function previewCsvImport(userId, projectId, csvText) {
-  const project = await authorizeProject(userId, projectId);
-  const parsedRows = parseCsv(csvText);
-
-  const existingTitles = new Set(
-    (await Issue.find({ project: project._id }, 'title').lean()).map((i) =>
-      i.title.trim().toLowerCase(),
-    ),
-  );
+function classifyParsedRows(parsedRows, existingTitleSet) {
   const seenInUpload = new Set();
-
   const validRows = [];
   const duplicateRows = [];
   const invalidRows = [];
@@ -142,13 +133,13 @@ export async function previewCsvImport(userId, projectId, csvText) {
 
     const normalizedTitle = result.data.title.toLowerCase();
     if (
-      existingTitles.has(normalizedTitle) ||
+      existingTitleSet.has(normalizedTitle) ||
       seenInUpload.has(normalizedTitle)
     ) {
       duplicateRows.push({
         rowNumber,
         title: result.data.title,
-        reason: existingTitles.has(normalizedTitle)
+        reason: existingTitleSet.has(normalizedTitle)
           ? 'Already exists in project'
           : 'Duplicate row in CSV',
       });
@@ -158,6 +149,23 @@ export async function previewCsvImport(userId, projectId, csvText) {
     seenInUpload.add(normalizedTitle);
     validRows.push({ rowNumber, ...result.data });
   }
+
+  return { validRows, duplicateRows, invalidRows };
+}
+
+export async function previewCsvImport(userId, projectId, csvText) {
+  const project = await authorizeProject(userId, projectId);
+  const parsedRows = parseCsv(csvText);
+
+  const existingTitles = new Set(
+    (await Issue.find({ project: project._id }, 'title').lean()).map((i) =>
+      i.title.trim().toLowerCase(),
+    ),
+  );
+  const { validRows, duplicateRows, invalidRows } = classifyParsedRows(
+    parsedRows,
+    existingTitles,
+  );
 
   return {
     project: { id: project._id, key: project.key, name: project.name },
@@ -174,53 +182,76 @@ export async function previewCsvImport(userId, projectId, csvText) {
 }
 
 export async function commitCsvImport(userId, projectId, csvText) {
-  const preview = await previewCsvImport(userId, projectId, csvText);
-  if (preview.validRows.length === 0) {
-    throw new HttpError(400, 'No valid non-duplicate rows to import');
-  }
+  const parsedRows = parseCsv(csvText);
 
-  const created = [];
-  for (const row of preview.validRows) {
-    const updatedProject = await Project.findOneAndUpdate(
-      { _id: preview.project.id },
-      { $inc: { issueSequence: 1 } },
-      { returnDocument: 'after' },
+  return transaction(async (session) => {
+    const project = await lockedProject(userId, projectId, session);
+    const existingDocs = await Issue.find({ project: project._id }, 'title')
+      .session(session)
+      .lean();
+    const existingTitles = new Set(
+      existingDocs.map((i) => i.title.trim().toLowerCase()),
     );
-    const issueKey = `${updatedProject.key}-${String(updatedProject.issueSequence).padStart(3, '0')}`;
-    const issue = await Issue.create({
-      issueKey,
-      project: updatedProject._id,
-      title: row.title,
-      description: row.description || '',
-      type: row.type,
-      priority: row.priority,
-      status: row.status,
-      reporter: userId,
-      dueDate: row.dueDate ? new Date(row.dueDate) : undefined,
-      ...(row.status === 'resolved' || row.status === 'closed'
-        ? { resolvedAt: new Date() }
-        : {}),
+
+    const { validRows, duplicateRows, invalidRows } = classifyParsedRows(
+      parsedRows,
+      existingTitles,
+    );
+    if (validRows.length === 0) {
+      throw new HttpError(400, 'No valid non-duplicate rows to import');
+    }
+
+    const startSeq = project.issueSequence;
+    await Project.updateOne(
+      { _id: project._id },
+      { $inc: { issueSequence: validRows.length } },
+      { session },
+    );
+
+    const now = new Date();
+    const issueDocs = validRows.map((row, idx) => {
+      const seq = startSeq + idx + 1;
+      const issueKey = `${project.key}-${String(seq).padStart(3, '0')}`;
+      return {
+        issueKey,
+        project: project._id,
+        title: row.title,
+        description: row.description || '',
+        type: row.type,
+        priority: row.priority,
+        status: row.status,
+        reporter: userId,
+        dueDate: row.dueDate ? new Date(row.dueDate) : undefined,
+        ...(row.status === 'resolved' || row.status === 'closed'
+          ? { resolvedAt: now }
+          : {}),
+      };
     });
-    await Activity.create({
-      project: updatedProject._id,
+
+    const createdIssues = await Issue.create(issueDocs, {
+      session,
+      ordered: true,
+    });
+    const activityDocs = createdIssues.map((issue) => ({
+      project: project._id,
       issue: issue._id,
       actor: userId,
       action: 'issue_created',
-      changes: [{ field: 'issueKey', after: issueKey }],
-    });
-    created.push({
-      id: issue._id,
-      issueKey: issue.issueKey,
-      title: issue.title,
-    });
-  }
+      changes: [{ field: 'issueKey', after: issue.issueKey }],
+    }));
+    await Activity.create(activityDocs, { session, ordered: true });
 
-  return {
-    importedCount: created.length,
-    skippedDuplicates: preview.duplicateRows.length,
-    invalidCount: preview.invalidRows.length,
-    created,
-  };
+    return {
+      importedCount: createdIssues.length,
+      skippedDuplicates: duplicateRows.length,
+      invalidCount: invalidRows.length,
+      created: createdIssues.map((issue) => ({
+        id: issue._id,
+        issueKey: issue.issueKey,
+        title: issue.title,
+      })),
+    };
+  });
 }
 
 export async function exportDataset(userId, { format = 'json', project } = {}) {

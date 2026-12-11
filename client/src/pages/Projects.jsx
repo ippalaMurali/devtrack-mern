@@ -18,13 +18,14 @@ import {
 export default function Projects() {
   const queryClient = useQueryClient();
   const { notify } = useToast();
+  const [page, setPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [serverError, setServerError] = useState('');
 
   const projects = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', { page, limit: 12 }],
     queryFn: async ({ signal }) =>
-      (await api.get('/projects?limit=50', { signal })).data.data.items,
+      (await api.get(`/projects?page=${page}&limit=12`, { signal })).data.data,
   });
 
   const {
@@ -86,7 +87,7 @@ export default function Projects() {
           message={errorMessage(projects.error)}
           onRetry={() => projects.refetch()}
         />
-      ) : projects.data.length === 0 ? (
+      ) : projects.data.items.length === 0 ? (
         <EmptyState
           icon={FolderKanban}
           title="No projects yet"
@@ -99,89 +100,120 @@ export default function Projects() {
           }
         />
       ) : (
-        <div className="project-grid">
-          {projects.data.map((project) => {
-            const total = project.issueCounts?.total ?? 0;
-            const openCount = project.issueCounts?.open ?? 0;
-            const resolvedCount = project.issueCounts?.resolved ?? 0;
-            const closedCount = project.issueCounts?.closed ?? 0;
-            const progress = total
-              ? Math.round(((resolvedCount + closedCount) / total) * 100)
-              : 0;
+        <>
+          <div className="project-grid">
+            {projects.data.items.map((project) => {
+              const total = project.issueCounts?.total ?? 0;
+              const activeCount =
+                project.issueCounts?.active ??
+                (project.issueCounts?.open ?? 0) +
+                  (project.issueCounts?.inProgress ?? 0);
+              const resolvedCount =
+                (project.issueCounts?.resolved ?? 0) +
+                (project.issueCounts?.closed ?? 0);
+              const progress = total
+                ? Math.round((resolvedCount / total) * 100)
+                : 0;
 
-            return (
-              <article key={project._id} className="project-card">
-                <div className="project-card-head">
-                  <span className="mono key-pill">{project.key}</span>
-                  <span
-                    className={`badge ${
-                      project.status === 'archived'
-                        ? 'badge-neutral'
-                        : 'badge-status-resolved'
-                    }`}
+              return (
+                <article key={project._id} className="project-card">
+                  <div className="project-card-head">
+                    <span className="mono key-pill">{project.key}</span>
+                    <span
+                      className={`badge ${
+                        project.status === 'archived'
+                          ? 'badge-neutral'
+                          : 'badge-status-resolved'
+                      }`}
+                    >
+                      {project.status}
+                    </span>
+                  </div>
+
+                  <Link
+                    to={`/projects/${project._id}`}
+                    className="project-title-link"
                   >
-                    {project.status}
-                  </span>
-                </div>
+                    <h2>{project.name}</h2>
+                  </Link>
+                  <p className="muted clamp-2">
+                    {project.description || 'No description provided.'}
+                  </p>
 
-                <Link
-                  to={`/projects/${project._id}`}
-                  className="project-title-link"
-                >
-                  <h2>{project.name}</h2>
-                </Link>
-                <p className="muted clamp-2">
-                  {project.description || 'No description provided.'}
-                </p>
-
-                <div className="progress-row">
-                  <div
-                    className="progress-track"
-                    role="progressbar"
-                    aria-valuenow={progress}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${project.name} completion`}
-                  >
+                  <div className="progress-row">
                     <div
-                      className="progress-fill"
-                      style={{ width: `${progress}%` }}
-                    />
+                      className="progress-track"
+                      role="progressbar"
+                      aria-valuenow={progress}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={`${project.name} completion`}
+                    >
+                      <div
+                        className="progress-fill"
+                        style={{ width: `${progress}%` }}
+                      />
+                    </div>
+                    <span className="small muted">{progress}%</span>
                   </div>
-                  <span className="small muted">{progress}%</span>
-                </div>
 
-                <dl className="project-metrics">
-                  <div>
-                    <dt>Issues</dt>
-                    <dd>{total}</dd>
-                  </div>
-                  <div>
-                    <dt>Open</dt>
-                    <dd>{openCount}</dd>
-                  </div>
-                  <div>
-                    <dt>Resolved</dt>
-                    <dd>{resolvedCount}</dd>
-                  </div>
-                </dl>
+                  <dl className="project-metrics">
+                    <div>
+                      <dt>Issues</dt>
+                      <dd>{total}</dd>
+                    </div>
+                    <div>
+                      <dt>Active</dt>
+                      <dd>{activeCount}</dd>
+                    </div>
+                    <div>
+                      <dt>Done</dt>
+                      <dd>{resolvedCount}</dd>
+                    </div>
+                  </dl>
 
-                <div className="project-foot">
-                  <span className="small muted">
-                    Owner: {project.owner?.name || 'Unknown'}
-                  </span>
-                  <span className="small muted meta-inline">
-                    <Users size={13} aria-hidden="true" />
-                    {project.members?.length ?? 1}
-                  </span>
-                  <span className="small muted">
-                    {formatDate(project.createdAt)}
-                  </span>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  <div className="project-foot">
+                    <span className="small muted">
+                      Owner: {project.owner?.name || 'Unknown'}
+                    </span>
+                    <span className="small muted meta-inline">
+                      <Users size={13} aria-hidden="true" />
+                      {project.members?.length ?? 1}
+                    </span>
+                    <span className="small muted">
+                      {formatDate(project.createdAt)}
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {projects.data.pagination.totalPages > 1 && (
+            <nav className="pagination-bar" aria-label="Projects pagination">
+              <button
+                type="button"
+                className="secondary compact"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </button>
+              <span className="small muted">
+                Page {projects.data.pagination.page} of{' '}
+                {projects.data.pagination.totalPages} (
+                {projects.data.pagination.total} projects)
+              </span>
+              <button
+                type="button"
+                className="secondary compact"
+                disabled={page >= projects.data.pagination.totalPages}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </button>
+            </nav>
+          )}
+        </>
       )}
 
       <Modal

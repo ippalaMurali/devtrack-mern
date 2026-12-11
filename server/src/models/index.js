@@ -146,8 +146,45 @@ const activity = new Schema(
 );
 activity.index({ project: 1, createdAt: -1 });
 activity.index({ issue: 1, createdAt: -1 });
+const session = new Schema(
+  {
+    jti: { type: String, required: true, unique: true },
+    user: ref('User'),
+    expiresAt: { type: Date, required: true },
+    revokedAt: { type: Date, default: null },
+  },
+  { strict: 'throw', timestamps: { createdAt: true, updatedAt: false } },
+);
+session.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+session.index({ user: 1, revokedAt: 1 });
+const seedManifest = new Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+      unique: true,
+      default: 'devtrack-seed',
+    },
+    referenceDate: { type: Date, required: true },
+    seedValue: { type: Number, required: true },
+    compact: { type: Boolean, default: false },
+    ownedUserIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    reusedUserIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    ownedProjectIds: [{ type: Schema.Types.ObjectId, ref: 'Project' }],
+    expectedCounts: {
+      users: { type: Number, default: 0 },
+      projects: { type: Number, default: 0 },
+      issues: { type: Number, default: 0 },
+      comments: { type: Number, default: 0 },
+      activities: { type: Number, default: 0 },
+    },
+  },
+  { timestamps: true, strict: 'throw' },
+);
 export const User = model('User', user),
   Project = model('Project', project),
   Issue = model('Issue', issue),
   Comment = model('Comment', comment),
-  Activity = model('Activity', activity);
+  Activity = model('Activity', activity),
+  Session = model('Session', session),
+  SeedManifest = model('SeedManifest', seedManifest);

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { Activity, Issue, Project } from '../models/index.js';
+import { HttpError } from '../middleware/errors.js';
 import { projectIds } from './tracking.js';
 import { priorities, statuses } from '../validators/tracking.js';
 
@@ -15,22 +16,86 @@ export async function getAnalytics(userId, query = {}) {
     ? new Date(`${query.dateFrom}T00:00:00.000Z`)
     : new Date(toDate.getTime() - 180 * 24 * 60 * 60 * 1000);
 
+  if (
+    Number.isNaN(fromDate.getTime()) ||
+    Number.isNaN(toDate.getTime()) ||
+    fromDate > toDate
+  ) {
+    throw new HttpError(
+      400,
+      'Invalid date range: dateFrom must not exceed dateTo',
+    );
+  }
+
   if (scopedIds.length === 0) {
     return emptyAnalytics(fromDate, toDate);
   }
 
-  const issueMatch = {
-    project: { $in: scopedIds },
-    createdAt: { $gte: fromDate, $lte: toDate },
-  };
-  if (query.priority) issueMatch.priority = query.priority;
-  if (query.status) issueMatch.status = query.status;
+  const baseIssueFilter = { project: { $in: scopedIds } };
+  if (query.priority) baseIssueFilter.priority = query.priority;
+  if (query.status) baseIssueFilter.status = query.status;
   if (query.assignee) {
-    issueMatch.assignee =
+    baseIssueFilter.assignee =
       query.assignee === 'me'
         ? userId
         : new mongoose.Types.ObjectId(query.assignee);
   }
+
+  const issueMatch = {
+    ...baseIssueFilter,
+    createdAt: { $gte: fromDate, $lte: toDate },
+  };
+
+  const reopenIssueMatch = {
+    'issueDoc.project': { $in: scopedIds },
+    'issueDoc.createdAt': { $gte: fromDate, $lte: toDate },
+  };
+  if (query.priority) reopenIssueMatch['issueDoc.priority'] = query.priority;
+  if (query.status) reopenIssueMatch['issueDoc.status'] = query.status;
+  if (query.assignee)
+    reopenIssueMatch['issueDoc.assignee'] = baseIssueFilter.assignee;
+
+  const hasIssueFilters = Boolean(
+    query.priority || query.status || query.assignee,
+  );
+  const heatmapPipeline = [
+    {
+      $match: {
+        project: { $in: scopedIds },
+        createdAt: { $gte: fromDate, $lte: toDate },
+        ...(hasIssueFilters ? { issue: { $ne: null } } : {}),
+      },
+    },
+  ];
+  if (hasIssueFilters) {
+    const heatmapIssueMatch = { 'issueDoc.project': { $in: scopedIds } };
+    if (query.priority) heatmapIssueMatch['issueDoc.priority'] = query.priority;
+    if (query.status) heatmapIssueMatch['issueDoc.status'] = query.status;
+    if (query.assignee) {
+      heatmapIssueMatch['issueDoc.assignee'] = baseIssueFilter.assignee;
+    }
+    heatmapPipeline.push(
+      {
+        $lookup: {
+          from: 'issues',
+          localField: 'issue',
+          foreignField: '_id',
+          as: 'issueDoc',
+        },
+      },
+      { $unwind: '$issueDoc' },
+      { $match: heatmapIssueMatch },
+    );
+  }
+  heatmapPipeline.push(
+    {
+      $group: {
+        _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { _id: 1 } },
+  );
 
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
@@ -106,7 +171,7 @@ export async function getAnalytics(userId, query = {}) {
     Issue.aggregate([
       {
         $match: {
-          ...issueMatch,
+          ...baseIssueFilter,
           resolvedAt: { $gte: fromDate, $lte: toDate },
         },
       },
@@ -266,6 +331,7 @@ export async function getAnalytics(userId, query = {}) {
       {
         $match: {
           project: { $in: scopedIds },
+          issue: { $ne: null },
           action: 'status_changed',
           createdAt: { $gte: fromDate, $lte: toDate },
           changes: {
@@ -278,23 +344,19 @@ export async function getAnalytics(userId, query = {}) {
         },
       },
       { $group: { _id: '$issue' } },
+      {
+        $lookup: {
+          from: 'issues',
+          localField: '_id',
+          foreignField: '_id',
+          as: 'issueDoc',
+        },
+      },
+      { $unwind: '$issueDoc' },
+      { $match: reopenIssueMatch },
       { $count: 'reopenedIssues' },
     ]),
-    Activity.aggregate([
-      {
-        $match: {
-          project: { $in: scopedIds },
-          createdAt: { $gte: fromDate, $lte: toDate },
-        },
-      },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]),
+    Activity.aggregate(heatmapPipeline),
     Project.countDocuments({ _id: { $in: scopedIds } }),
   ]);
 

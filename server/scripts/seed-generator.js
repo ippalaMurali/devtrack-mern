@@ -6,8 +6,10 @@ import {
   Comment,
   Issue,
   Project,
+  SeedManifest,
   User,
 } from '../src/models/index.js';
+import { ensureTransactionSupport } from '../src/config/db.js';
 
 export const REFERENCE_DATE = new Date('2026-12-10T15:00:00.000Z');
 
@@ -572,12 +574,94 @@ export function generateCompactDataset({
   return { users, projects, issues, comments, activities };
 }
 
+function remapDatasetUserIds(dataset, idMap, validUserIds) {
+  const remap = (id) => {
+    if (!id) return id;
+    const mapped = idMap.get(String(id)) ?? id;
+    if (!validUserIds.has(String(mapped))) {
+      throw new Error(`Dangling user reference detected during seed: ${id}`);
+    }
+    return mapped;
+  };
+
+  for (const project of dataset.projects) {
+    project.owner = remap(project.owner);
+    const seenMembers = new Set();
+    const remappedMembers = [];
+    for (const member of project.members) {
+      const mappedUser = remap(member.user);
+      const key = String(mappedUser);
+      if (key !== String(project.owner) && !seenMembers.has(key)) {
+        seenMembers.add(key);
+        remappedMembers.push({ ...member, user: mappedUser });
+      }
+    }
+    project.members = remappedMembers;
+  }
+
+  for (const issue of dataset.issues) {
+    issue.reporter = remap(issue.reporter);
+    if (issue.assignee) {
+      issue.assignee = remap(issue.assignee);
+    }
+  }
+
+  for (const comment of dataset.comments) {
+    comment.author = remap(comment.author);
+  }
+
+  for (const activity of dataset.activities) {
+    activity.actor = remap(activity.actor);
+  }
+}
+
+async function collectManifestDeleteCounts(manifest, session) {
+  const ownedProjectIds = manifest.ownedProjectIds || [];
+  const ownedUserIds = manifest.ownedUserIds || [];
+  const ownedIssueIds = ownedProjectIds.length
+    ? await Issue.distinct('_id', {
+        project: { $in: ownedProjectIds },
+      }).session(session)
+    : [];
+  const [users, projects, issues, comments, activities] = await Promise.all([
+    ownedUserIds.length
+      ? User.countDocuments({ _id: { $in: ownedUserIds } }).session(session)
+      : 0,
+    ownedProjectIds.length
+      ? Project.countDocuments({ _id: { $in: ownedProjectIds } }).session(
+          session,
+        )
+      : 0,
+    ownedIssueIds.length,
+    ownedIssueIds.length
+      ? Comment.countDocuments({ issue: { $in: ownedIssueIds } }).session(
+          session,
+        )
+      : 0,
+    ownedProjectIds.length
+      ? Activity.countDocuments({ project: { $in: ownedProjectIds } }).session(
+          session,
+        )
+      : 0,
+  ]);
+  return {
+    ownedProjectIds,
+    ownedUserIds,
+    ownedIssueIds,
+    counts: { users, projects, issues, comments, activities },
+  };
+}
+
 export async function seedDatabase({
   reset = false,
+  dryRun = false,
   compact = false,
   ownerEmail = null,
-  referenceDate = REFERENCE_DATE,
+  referenceDate = new Date(),
+  seedValue = 20261210,
 } = {}) {
+  await ensureTransactionSupport();
+
   let targetOwner = null;
   if (ownerEmail) {
     targetOwner = await User.findOne({
@@ -590,110 +674,253 @@ export async function seedDatabase({
 
   const demoKeys = PROJECTS_META.map((p) => p.key);
   const existingDemoProjects = await Project.find({ key: { $in: demoKeys } });
+  const existingManifest = await SeedManifest.findOne({
+    name: 'devtrack-seed',
+  });
 
-  if (!reset && existingDemoProjects.length === PROJECTS_META.length) {
-    // Ensure targetOwner is connected if specified, without duplicating records
-    let updatedProjects = 0;
-    if (targetOwner) {
-      for (const proj of existingDemoProjects) {
-        const isOwner = proj.owner.equals(targetOwner._id);
-        const isMember = proj.members.some((m) =>
-          m.user.equals(targetOwner._id),
-        );
-        if (!isOwner && !isMember) {
-          proj.members.push({ user: targetOwner._id, role: 'member' });
-          await proj.save();
-          updatedProjects += 1;
-        }
-      }
+  if (dryRun) {
+    if (!existingManifest) {
+      return {
+        dryRun: true,
+        skipped: existingDemoProjects.length === 0,
+        countsToDelete: {
+          users: 0,
+          projects: 0,
+          issues: 0,
+          comments: 0,
+          activities: 0,
+        },
+        message:
+          existingDemoProjects.length > 0
+            ? 'No seed manifest found; reset would abort safely.'
+            : 'No seed manifest found; nothing to reset.',
+      };
     }
-    return {
-      skipped: true,
-      updatedProjects,
-      counts: null,
-    };
+    const { counts } = await collectManifestDeleteCounts(
+      existingManifest,
+      null,
+    );
+    return { dryRun: true, skipped: false, countsToDelete: counts };
   }
 
-  if (reset) {
-    // Preserve non-demo user accounts! Only remove synthetic demo records & @devtrack.local users.
-    const oldDemoProjectIds = await Project.distinct('_id', {
-      key: {
-        $in: [
-          ...demoKeys,
-          'PORTAL',
-          'BILLING',
-          'NOTIFY',
-          'SEARCH',
-          'MOBILE',
-          'OBS',
-        ],
-      },
-    });
-    const oldDemoIssueIds = await Issue.distinct('_id', {
-      project: { $in: oldDemoProjectIds },
-    });
-    await Promise.all([
-      Activity.deleteMany({ project: { $in: oldDemoProjectIds } }),
-      Comment.deleteMany({ issue: { $in: oldDemoIssueIds } }),
-      Issue.deleteMany({ project: { $in: oldDemoProjectIds } }),
-      Project.deleteMany({ _id: { $in: oldDemoProjectIds } }),
-      User.deleteMany({ email: /@devtrack\.local$/ }),
+  if (!reset && existingManifest) {
+    const ownedIds = existingManifest.ownedProjectIds || [];
+    const [pCount, iCount, cCount, aCount] = await Promise.all([
+      Project.countDocuments({ _id: { $in: ownedIds } }),
+      Issue.countDocuments({ project: { $in: ownedIds } }),
+      Comment.countDocuments({
+        issue: {
+          $in: await Issue.distinct('_id', { project: { $in: ownedIds } }),
+        },
+      }),
+      Activity.countDocuments({ project: { $in: ownedIds } }),
     ]);
+    const exp = existingManifest.expectedCounts || {};
+    const isComplete =
+      pCount >= (exp.projects || PROJECTS_META.length) &&
+      iCount >= (exp.issues || 1) &&
+      cCount >= (exp.comments || 1) &&
+      aCount >= (exp.activities || 1);
+
+    if (isComplete) {
+      let updatedProjects = 0;
+      if (targetOwner) {
+        const projects = await Project.find({ _id: { $in: ownedIds } });
+        for (const proj of projects) {
+          const isOwner = proj.owner.equals(targetOwner._id);
+          const isMember = proj.members.some((m) =>
+            m.user.equals(targetOwner._id),
+          );
+          if (!isOwner && !isMember) {
+            proj.members.push({ user: targetOwner._id, role: 'member' });
+            await proj.save();
+            updatedProjects += 1;
+          }
+        }
+      }
+      return { skipped: true, updatedProjects, counts: null };
+    }
+  } else if (!reset && existingDemoProjects.length > 0) {
+    const existingIds = existingDemoProjects.map((p) => p._id);
+    const [iCount, cCount, aCount] = await Promise.all([
+      Issue.countDocuments({ project: { $in: existingIds } }),
+      Comment.countDocuments({
+        issue: {
+          $in: await Issue.distinct('_id', { project: { $in: existingIds } }),
+        },
+      }),
+      Activity.countDocuments({ project: { $in: existingIds } }),
+    ]);
+    if (
+      existingDemoProjects.length === PROJECTS_META.length &&
+      iCount > 0 &&
+      cCount > 0 &&
+      aCount > 0
+    ) {
+      let updatedProjects = 0;
+      if (targetOwner) {
+        for (const proj of existingDemoProjects) {
+          const isOwner = proj.owner.equals(targetOwner._id);
+          const isMember = proj.members.some((m) =>
+            m.user.equals(targetOwner._id),
+          );
+          if (!isOwner && !isMember) {
+            proj.members.push({ user: targetOwner._id, role: 'member' });
+            await proj.save();
+            updatedProjects += 1;
+          }
+        }
+      }
+      return { skipped: true, updatedProjects, counts: null };
+    }
+    throw new Error(
+      `Project-key collision or incomplete legacy seed without manifest for keys: ${existingDemoProjects.map((p) => p.key).join(', ')}`,
+    );
+  }
+
+  if (reset && !existingManifest && existingDemoProjects.length > 0) {
+    throw new Error(
+      'Cannot safely reset: no seed manifest found to establish ownership of existing projects.',
+    );
   }
 
   const dataset = compact
-    ? generateCompactDataset({ referenceDate, targetOwner })
-    : generateSyntheticDataset({ referenceDate, targetOwner });
+    ? generateCompactDataset({ referenceDate, seedValue, targetOwner })
+    : generateSyntheticDataset({ referenceDate, seedValue, targetOwner });
   const passwordHash = await bcrypt.hash('DemoPass123!', 10);
 
-  // Upsert fictional @devtrack.local users without touching existing accounts
-  for (const u of dataset.users) {
-    const existing = await User.findOne({ email: u.email });
-    if (existing) {
-      u._id = existing._id;
-    } else {
-      await User.create({ ...u, passwordHash });
-    }
-  }
+  return mongoose.connection.transaction(async (session) => {
+    const manifest = await SeedManifest.findOne({
+      name: 'devtrack-seed',
+    }).session(session);
 
-  await Project.insertMany(
-    dataset.projects.map((p) => {
+    if (manifest && (reset || existingDemoProjects.length > 0)) {
+      const { ownedProjectIds, ownedUserIds, ownedIssueIds } =
+        await collectManifestDeleteCounts(manifest, session);
+      if (ownedProjectIds.length > 0) {
+        await Promise.all([
+          Activity.deleteMany(
+            { project: { $in: ownedProjectIds } },
+            { session },
+          ),
+          ownedIssueIds.length
+            ? Comment.deleteMany({ issue: { $in: ownedIssueIds } }, { session })
+            : Promise.resolve(),
+          Issue.deleteMany({ project: { $in: ownedProjectIds } }, { session }),
+          Project.deleteMany({ _id: { $in: ownedProjectIds } }, { session }),
+        ]);
+      }
+      if (reset && ownedUserIds.length > 0) {
+        await User.deleteMany({ _id: { $in: ownedUserIds } }, { session });
+      }
+      await SeedManifest.deleteOne({ _id: manifest._id }, { session });
+    }
+
+    // Check for any remaining project-key collisions with non-seed projects
+    const colliding = await Project.find(
+      { key: { $in: demoKeys } },
+      'key',
+    ).session(session);
+    if (colliding.length > 0) {
+      throw new Error(
+        `Project-key collision with existing non-seed projects: ${colliding.map((p) => p.key).join(', ')}`,
+      );
+    }
+
+    const idMap = new Map();
+    const ownedUserIds = [];
+    const reusedUserIds = [];
+    const validUserIds = new Set();
+
+    if (targetOwner) {
+      validUserIds.add(String(targetOwner._id));
+      reusedUserIds.push(targetOwner._id);
+    }
+
+    for (const u of dataset.users) {
+      const normalizedEmail = u.email.trim().toLowerCase();
+      const existing = await User.findOne({ email: normalizedEmail }).session(
+        session,
+      );
+      if (existing) {
+        idMap.set(String(u._id), existing._id);
+        validUserIds.add(String(existing._id));
+        if (!reusedUserIds.some((id) => id.equals(existing._id))) {
+          reusedUserIds.push(existing._id);
+        }
+        u._id = existing._id;
+      } else {
+        const [created] = await User.create(
+          [{ ...u, email: normalizedEmail, passwordHash }],
+          { session },
+        );
+        idMap.set(String(u._id), created._id);
+        validUserIds.add(String(created._id));
+        ownedUserIds.push(created._id);
+      }
+    }
+
+    remapDatasetUserIds(dataset, idMap, validUserIds);
+
+    const projectDocs = dataset.projects.map((p) => {
       const copy = { ...p };
       delete copy.roster;
       return copy;
-    }),
-    { ordered: true },
-  );
+    });
+    await Project.insertMany(projectDocs, { ordered: true, session });
 
-  await Issue.insertMany(
-    dataset.issues.map((i) => {
+    const issueDocs = dataset.issues.map((i) => {
       const copy = { ...i };
       delete copy._roster;
       return copy;
-    }),
-    { ordered: true, timestamps: false },
-  );
+    });
+    await Issue.insertMany(issueDocs, {
+      ordered: true,
+      timestamps: false,
+      session,
+    });
 
-  await Comment.insertMany(dataset.comments, {
-    ordered: true,
-    timestamps: false,
-  });
+    await Comment.insertMany(dataset.comments, {
+      ordered: true,
+      timestamps: false,
+      session,
+    });
 
-  await Activity.insertMany(dataset.activities, {
-    ordered: true,
-    timestamps: false,
-  });
+    await Activity.insertMany(dataset.activities, {
+      ordered: true,
+      timestamps: false,
+      session,
+    });
 
-  return {
-    skipped: false,
-    updatedProjects: 0,
-    ownerEmail: targetOwner ? targetOwner.email : 'owner@devtrack.local',
-    counts: {
+    const counts = {
       users: dataset.users.length,
       projects: dataset.projects.length,
       issues: dataset.issues.length,
       comments: dataset.comments.length,
       activities: dataset.activities.length,
-    },
-  };
+    };
+
+    await SeedManifest.create(
+      [
+        {
+          name: 'devtrack-seed',
+          referenceDate,
+          seedValue,
+          compact,
+          ownedUserIds,
+          reusedUserIds,
+          ownedProjectIds: projectDocs.map((p) => p._id),
+          expectedCounts: counts,
+        },
+      ],
+      { session },
+    );
+
+    return {
+      skipped: false,
+      updatedProjects: 0,
+      ownerEmail: targetOwner ? targetOwner.email : 'owner@devtrack.local',
+      counts,
+    };
+  });
 }

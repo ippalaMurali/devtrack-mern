@@ -70,8 +70,20 @@ export default function Analytics() {
 
   const projectsQuery = useQuery({
     queryKey: ['projects', 'analytics-list'],
-    queryFn: async ({ signal }) =>
-      (await api.get('/projects?limit=100', { signal })).data.data.items,
+    queryFn: async ({ signal }) => {
+      const all = [];
+      let page = 1;
+      let totalPages = 1;
+      while (page <= totalPages) {
+        const res = (
+          await api.get(`/projects?page=${page}&limit=100`, { signal })
+        ).data.data;
+        all.push(...(res.items || []));
+        totalPages = res.pagination?.totalPages || 1;
+        page += 1;
+      }
+      return all;
+    },
   });
 
   const analyticsQuery = useQuery({
